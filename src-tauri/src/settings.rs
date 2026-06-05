@@ -276,6 +276,20 @@ impl Default for TypingTool {
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Type)]
 #[serde(rename_all = "snake_case")]
+pub enum TrayIconVariantSetting {
+    Auto,
+    Light,
+    Dark,
+}
+
+impl Default for TrayIconVariantSetting {
+    fn default() -> Self {
+        TrayIconVariantSetting::Auto
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Type)]
+#[serde(rename_all = "snake_case")]
 pub enum WhisperAcceleratorSetting {
     Auto,
     Cpu,
@@ -415,6 +429,8 @@ pub struct AppSettings {
     pub keyboard_implementation: KeyboardImplementation,
     #[serde(default = "default_show_tray_icon")]
     pub show_tray_icon: bool,
+    #[serde(default)]
+    pub tray_icon_variant: TrayIconVariantSetting,
     #[serde(default = "default_paste_delay_ms")]
     pub paste_delay_ms: u64,
     #[serde(default = "default_typing_tool")]
@@ -806,6 +822,7 @@ pub fn get_default_settings() -> AppSettings {
         lazy_stream_close: false,
         keyboard_implementation: KeyboardImplementation::default(),
         show_tray_icon: default_show_tray_icon(),
+        tray_icon_variant: TrayIconVariantSetting::default(),
         paste_delay_ms: default_paste_delay_ms(),
         typing_tool: default_typing_tool(),
         external_script_path: None,
@@ -956,6 +973,12 @@ mod tests {
         let settings = get_default_settings();
         assert!(!settings.auto_submit);
         assert_eq!(settings.auto_submit_key, AutoSubmitKey::Enter);
+    }
+
+    #[test]
+    fn default_settings_use_auto_tray_icon_variant() {
+        let settings = get_default_settings();
+        assert_eq!(settings.tray_icon_variant, TrayIconVariantSetting::Auto);
     }
 
     #[test]

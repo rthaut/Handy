@@ -356,6 +356,15 @@
         "add": "추가",
         "remove": "{{word}} 제거",
         "duplicate": "\"{{word}}\"이(가) 이미 존재합니다"
+      },
+      "trayIconVariant": {
+        "title": "Tray Icon Variant",
+        "description": "Choose how Handy picks tray icon colors. Auto follows the Windows taskbar theme.",
+        "options": {
+          "auto": "Auto",
+          "light": "Light Icon",
+          "dark": "Dark Icon"
+        }
       }
     },
     "postProcessing": {

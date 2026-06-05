@@ -23,7 +23,8 @@ use tauri_plugin_autostart::ManagerExt;
 use crate::settings::APPLE_INTELLIGENCE_DEFAULT_MODEL_ID;
 use crate::settings::{
     self, get_settings, AutoSubmitKey, ClipboardHandling, KeyboardImplementation, LLMPrompt,
-    OverlayPosition, PasteMethod, ShortcutBinding, SoundTheme, TypingTool,
+    OverlayPosition, PasteMethod, ShortcutBinding, SoundTheme, TrayIconVariantSetting,
+    TypingTool,
     APPLE_INTELLIGENCE_PROVIDER_ID,
 };
 use crate::tray;
@@ -1077,7 +1078,8 @@ pub fn change_app_language_setting(app: AppHandle, language: String) -> Result<(
     settings::write_settings(&app, settings);
 
     // Refresh the tray menu with the new language
-    tray::update_tray_menu(&app, &tray::TrayIconState::Idle, Some(&language));
+    let current_state = tray::get_current_tray_state(&app);
+    tray::update_tray_menu(&app, &current_state, Some(&language));
 
     Ok(())
 }
@@ -1092,6 +1094,27 @@ pub fn change_show_tray_icon_setting(app: AppHandle, enabled: bool) -> Result<()
     // Apply change immediately
     tray::set_tray_visibility(&app, enabled);
 
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn change_tray_icon_variant_setting(app: AppHandle, variant: String) -> Result<(), String> {
+    let mut settings = settings::get_settings(&app);
+    settings.tray_icon_variant = match variant.as_str() {
+        "auto" => TrayIconVariantSetting::Auto,
+        "light" => TrayIconVariantSetting::Light,
+        "dark" => TrayIconVariantSetting::Dark,
+        other => {
+            warn!(
+                "Invalid tray icon variant '{}', defaulting to auto",
+                other
+            );
+            TrayIconVariantSetting::Auto
+        }
+    };
+    settings::write_settings(&app, settings);
+    tray::refresh_tray_icon(&app);
     Ok(())
 }
 

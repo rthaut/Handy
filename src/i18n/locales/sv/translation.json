@@ -356,6 +356,15 @@
         "add": "Lägg till",
         "remove": "Ta bort {{word}}",
         "duplicate": "\"{{word}}\" finns redan"
+      },
+      "trayIconVariant": {
+        "title": "Tray Icon Variant",
+        "description": "Choose how Handy picks tray icon colors. Auto follows the Windows taskbar theme.",
+        "options": {
+          "auto": "Auto",
+          "light": "Light Icon",
+          "dark": "Dark Icon"
+        }
       }
     },
     "postProcessing": {

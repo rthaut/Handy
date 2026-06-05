@@ -1,32 +1,65 @@
 use crate::managers::history::{HistoryEntry, HistoryManager};
 use crate::managers::model::ModelManager;
 use crate::managers::transcription::TranscriptionManager;
-use crate::settings;
+use crate::settings::{self, TrayIconVariantSetting};
 use crate::tray_i18n::get_tray_translations;
 use log::{error, info, warn};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::TrayIcon;
 use tauri::{AppHandle, Manager, Theme};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 
-#[derive(Clone, Debug, PartialEq)]
+#[cfg(target_os = "windows")]
+use winreg::RegKey;
+#[cfg(target_os = "windows")]
+use winreg::enums::HKEY_CURRENT_USER;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrayIconState {
     Idle,
     Recording,
     Transcribing,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AppTheme {
     Dark,
     Light,
     Colored, // Pink/colored theme for Linux
 }
 
-/// Gets the current app theme, with Linux defaulting to Colored theme
-pub fn get_current_theme(app: &AppHandle) -> AppTheme {
+pub struct CurrentTrayState(pub Mutex<TrayIconState>);
+
+impl Default for CurrentTrayState {
+    fn default() -> Self {
+        Self(Mutex::new(TrayIconState::Idle))
+    }
+}
+
+pub fn initialize_current_tray_state(app: &AppHandle) {
+    if app.try_state::<CurrentTrayState>().is_none() {
+        app.manage(CurrentTrayState::default());
+    }
+}
+
+pub fn get_current_tray_state(app: &AppHandle) -> TrayIconState {
+    app.try_state::<CurrentTrayState>()
+        .and_then(|state| state.0.lock().ok().map(|guard| *guard))
+        .unwrap_or(TrayIconState::Idle)
+}
+
+fn set_current_tray_state(app: &AppHandle, state: TrayIconState) {
+    if let Some(current_state) = app.try_state::<CurrentTrayState>() {
+        if let Ok(mut guard) = current_state.0.lock() {
+            *guard = state;
+        }
+    }
+}
+
+/// Gets the default app theme, with Linux defaulting to Colored theme.
+pub fn get_default_theme(app: &AppHandle) -> AppTheme {
     if cfg!(target_os = "linux") {
         // On Linux, always use the colored theme
         AppTheme::Colored
@@ -42,6 +75,56 @@ pub fn get_current_theme(app: &AppHandle) -> AppTheme {
             AppTheme::Dark
         }
     }
+}
+
+#[cfg(target_os = "windows")]
+fn read_windows_system_uses_light_theme() -> Option<bool> {
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let personalize = hkcu
+        .open_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize")
+        .ok()?;
+    let value: u32 = personalize.get_value("SystemUsesLightTheme").ok()?;
+    Some(value != 0)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn read_windows_system_uses_light_theme() -> Option<bool> {
+    None
+}
+
+fn app_theme_from_light_flag(uses_light_theme: bool) -> AppTheme {
+    if uses_light_theme {
+        AppTheme::Light
+    } else {
+        AppTheme::Dark
+    }
+}
+
+fn resolve_theme_from_setting(
+    setting: TrayIconVariantSetting,
+    fallback_theme: AppTheme,
+    windows_system_uses_light_theme: Option<bool>,
+) -> AppTheme {
+    match setting {
+        TrayIconVariantSetting::Auto => {
+            if let Some(uses_light_theme) = windows_system_uses_light_theme {
+                app_theme_from_light_flag(uses_light_theme)
+            } else {
+                fallback_theme
+            }
+        }
+        TrayIconVariantSetting::Light => AppTheme::Light,
+        TrayIconVariantSetting::Dark => AppTheme::Dark,
+    }
+}
+
+pub fn resolve_tray_theme(app: &AppHandle) -> AppTheme {
+    let settings = settings::get_settings(app);
+    resolve_theme_from_setting(
+        settings.tray_icon_variant,
+        get_default_theme(app),
+        read_windows_system_uses_light_theme(),
+    )
 }
 
 /// Gets the appropriate icon path for the given theme and state
@@ -62,11 +145,11 @@ pub fn get_icon_path(theme: AppTheme, state: TrayIconState) -> &'static str {
     }
 }
 
-pub fn change_tray_icon(app: &AppHandle, icon: TrayIconState) {
+fn apply_tray_icon(app: &AppHandle, state: TrayIconState) {
     let tray = app.state::<TrayIcon>();
-    let theme = get_current_theme(app);
+    let theme = resolve_tray_theme(app);
 
-    let icon_path = get_icon_path(theme, icon.clone());
+    let icon_path = get_icon_path(theme, state);
 
     let _ = tray.set_icon(Some(
         Image::from_path(
@@ -78,7 +161,16 @@ pub fn change_tray_icon(app: &AppHandle, icon: TrayIconState) {
     ));
 
     // Update menu based on state
-    update_tray_menu(app, &icon, None);
+    update_tray_menu(app, &state, None);
+}
+
+pub fn change_tray_icon(app: &AppHandle, icon: TrayIconState) {
+    set_current_tray_state(app, icon);
+    apply_tray_icon(app, icon);
+}
+
+pub fn refresh_tray_icon(app: &AppHandle) {
+    apply_tray_icon(app, get_current_tray_state(app));
 }
 
 pub fn tray_tooltip() -> String {
@@ -272,8 +364,9 @@ pub fn copy_last_transcript(app: &AppHandle) {
 
 #[cfg(test)]
 mod tests {
-    use super::last_transcript_text;
+    use super::{AppTheme, TrayIconState, last_transcript_text, resolve_theme_from_setting};
     use crate::managers::history::HistoryEntry;
+    use crate::settings::TrayIconVariantSetting;
 
     fn build_entry(transcription: &str, post_processed: Option<&str>) -> HistoryEntry {
         HistoryEntry {
@@ -299,5 +392,57 @@ mod tests {
     fn falls_back_to_raw_transcription() {
         let entry = build_entry("raw", None);
         assert_eq!(last_transcript_text(&entry), "raw");
+    }
+
+    #[test]
+    fn resolves_auto_variant_from_windows_taskbar_theme() {
+        assert_eq!(
+            resolve_theme_from_setting(
+                TrayIconVariantSetting::Auto,
+                AppTheme::Dark,
+                Some(true)
+            ),
+            AppTheme::Light
+        );
+        assert_eq!(
+            resolve_theme_from_setting(
+                TrayIconVariantSetting::Auto,
+                AppTheme::Light,
+                Some(false)
+            ),
+            AppTheme::Dark
+        );
+    }
+
+    #[test]
+    fn resolves_manual_variant_without_platform_inference() {
+        assert_eq!(
+            resolve_theme_from_setting(
+                TrayIconVariantSetting::Light,
+                AppTheme::Colored,
+                None
+            ),
+            AppTheme::Light
+        );
+        assert_eq!(
+            resolve_theme_from_setting(TrayIconVariantSetting::Dark, AppTheme::Light, Some(true)),
+            AppTheme::Dark
+        );
+    }
+
+    #[test]
+    fn resolves_icon_paths_for_all_variants() {
+        assert_eq!(
+            super::get_icon_path(AppTheme::Dark, TrayIconState::Idle),
+            "resources/tray_idle.png"
+        );
+        assert_eq!(
+            super::get_icon_path(AppTheme::Light, TrayIconState::Recording),
+            "resources/tray_recording_dark.png"
+        );
+        assert_eq!(
+            super::get_icon_path(AppTheme::Colored, TrayIconState::Transcribing),
+            "resources/transcribing.png"
+        );
     }
 }
