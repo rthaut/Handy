@@ -11,6 +11,11 @@ use tauri::tray::TrayIcon;
 use tauri::{AppHandle, Manager, Theme};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 
+#[cfg(target_os = "windows")]
+use winreg::RegKey;
+#[cfg(target_os = "windows")]
+use winreg::enums::HKEY_CURRENT_USER;
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum TrayIconState {
     Idle,
@@ -25,6 +30,13 @@ pub enum AppTheme {
     Colored, // Pink/colored theme for Linux
 }
 
+#[cfg(any(target_os = "windows", test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct WindowsThemePrefs {
+    apps_use_light_theme: bool,
+    system_uses_light_theme: bool,
+}
+
 /// Gets the current app theme, with Linux defaulting to Colored theme
 pub fn get_current_theme(app: &AppHandle) -> AppTheme {
     if cfg!(target_os = "linux") {
@@ -32,7 +44,7 @@ pub fn get_current_theme(app: &AppHandle) -> AppTheme {
         AppTheme::Colored
     } else {
         // On other platforms, map system theme to our app theme
-        if let Some(main_window) = app.get_webview_window("main") {
+        let app_theme = if let Some(main_window) = app.get_webview_window("main") {
             match main_window.theme().unwrap_or(Theme::Dark) {
                 Theme::Light => AppTheme::Light,
                 Theme::Dark => AppTheme::Dark,
@@ -40,8 +52,54 @@ pub fn get_current_theme(app: &AppHandle) -> AppTheme {
             }
         } else {
             AppTheme::Dark
+        };
+
+        #[cfg(target_os = "windows")]
+        {
+            return resolve_windows_tray_theme(app_theme, get_windows_theme_prefs());
+        }
+
+        #[cfg(not(target_os = "windows"))]
+        {
+            return app_theme;
         }
     }
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn resolve_windows_tray_theme(
+    app_theme: AppTheme,
+    windows_theme_prefs: Option<WindowsThemePrefs>,
+) -> AppTheme {
+    match windows_theme_prefs {
+        // Windows Light Mode & Apps Dark Mode -> light taskbar; treat as Light theme to use dark icons.
+        Some(WindowsThemePrefs {
+            apps_use_light_theme: false,
+            system_uses_light_theme: true,
+        }) => AppTheme::Light,
+        // Windows Dark Mode & Apps Light Mode -> dark taskbar; treat as Dark theme to use light icons.
+        Some(WindowsThemePrefs {
+            apps_use_light_theme: true,
+            system_uses_light_theme: false,
+        }) => AppTheme::Dark,
+        _ => app_theme,
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn get_windows_theme_prefs() -> Option<WindowsThemePrefs> {
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let personalize = hkcu
+        .open_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize")
+        .ok()?;
+
+    let apps_use_light_theme: u32 = personalize.get_value("AppsUseLightTheme").ok()?;
+    let system_uses_light_theme: u32 = personalize.get_value("SystemUsesLightTheme").ok()?;
+
+    Some(WindowsThemePrefs {
+        apps_use_light_theme: apps_use_light_theme != 0,
+        system_uses_light_theme: system_uses_light_theme != 0,
+    })
 }
 
 /// Gets the appropriate icon path for the given theme and state
@@ -272,7 +330,7 @@ pub fn copy_last_transcript(app: &AppHandle) {
 
 #[cfg(test)]
 mod tests {
-    use super::last_transcript_text;
+    use super::{AppTheme, WindowsThemePrefs, last_transcript_text, resolve_windows_tray_theme};
     use crate::managers::history::HistoryEntry;
 
     fn build_entry(transcription: &str, post_processed: Option<&str>) -> HistoryEntry {
@@ -299,5 +357,57 @@ mod tests {
     fn falls_back_to_raw_transcription() {
         let entry = build_entry("raw", None);
         assert_eq!(last_transcript_text(&entry), "raw");
+    }
+
+    #[test]
+    fn uses_light_tray_icon_when_windows_is_dark_and_apps_are_light() {
+        assert_eq!(
+            resolve_windows_tray_theme(
+                AppTheme::Light,
+                Some(WindowsThemePrefs {
+                    apps_use_light_theme: true,
+                    system_uses_light_theme: false,
+                }),
+            ),
+            AppTheme::Dark
+        );
+    }
+
+    #[test]
+    fn uses_dark_tray_icon_when_windows_is_light_and_apps_are_dark() {
+        assert_eq!(
+            resolve_windows_tray_theme(
+                AppTheme::Dark,
+                Some(WindowsThemePrefs {
+                    apps_use_light_theme: false,
+                    system_uses_light_theme: true,
+                }),
+            ),
+            AppTheme::Light
+        );
+    }
+
+    #[test]
+    fn keeps_app_theme_when_windows_and_apps_match() {
+        assert_eq!(
+            resolve_windows_tray_theme(
+                AppTheme::Light,
+                Some(WindowsThemePrefs {
+                    apps_use_light_theme: true,
+                    system_uses_light_theme: true,
+                }),
+            ),
+            AppTheme::Light
+        );
+        assert_eq!(
+            resolve_windows_tray_theme(
+                AppTheme::Dark,
+                Some(WindowsThemePrefs {
+                    apps_use_light_theme: false,
+                    system_uses_light_theme: false,
+                }),
+            ),
+            AppTheme::Dark
+        );
     }
 }
